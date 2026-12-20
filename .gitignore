@@ -1,0 +1,24 @@
+# Credentials
+.env
+profiles.yml
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+.vscode/
+
+# dbt
+target/
+dbt_packages/
+logs/
+.user.yml
+
+# Temporary files
+~$*.xlsx
+.DS_Store
+Thumbs.db
