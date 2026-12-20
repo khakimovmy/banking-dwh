@@ -1,0 +1,98 @@
+version: 2
+
+sources:
+  - name: dwh
+    database: banking_dwh
+    schema: dwh
+
+    tables:
+      - name: dim_customer
+        columns:
+          - name: customer_key
+            data_tests:
+              - unique
+              - not_null
+
+          - name: customer_id
+            data_tests:
+              - unique
+              - not_null
+
+      - name: dim_account
+        columns:
+          - name: account_key
+            data_tests:
+              - unique
+              - not_null
+
+      - name: dim_currency
+        columns:
+          - name: currency_key
+            data_tests:
+              - unique
+              - not_null
+
+          - name: currency_code
+            data_tests:
+              - unique
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ['UZS', 'USD', 'EUR']
+
+      - name: dim_date
+        columns:
+          - name: date_key
+            data_tests:
+              - unique
+              - not_null
+
+      - name: fact_transactions
+        columns:
+          - name: transaction_id
+            data_tests:
+              - unique
+              - not_null
+
+          - name: customer_key
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('dwh', 'dim_customer')
+                    field: customer_key
+
+          - name: account_key
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('dwh', 'dim_account')
+                    field: account_key
+
+          - name: currency_key
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('dwh', 'dim_currency')
+                    field: currency_key
+
+          - name: date_key
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('dwh', 'dim_date')
+                    field: date_key
+
+          - name: amount
+            data_tests:
+              - not_null
+
+          - name: status
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ['COMPLETED', 'FAILED', 'PENDING']
