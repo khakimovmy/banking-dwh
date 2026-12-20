@@ -1,9 +1,13 @@
 from pathlib import Path
 from datetime import datetime
 from uuid import uuid4
+
 from db_connection import get_connection
 
+
 SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
+
+EXPECTED_FACT_COUNT = 99820
 
 SCRIPTS = [
     "13_run_dq_checks.sql",
@@ -22,101 +26,119 @@ DQ_SCRIPTS = {
     "15_dwh_quality_checks.sql"
 }
 
-run_id = str(uuid4())
-start_time = datetime.now()
-conn = get_connection()
 
-print(f"Run ID: {run_id}")
+def main():
+    run_id = str(uuid4())
+    start_time = datetime.now()
 
-try:
-    with conn:
-        with conn.cursor() as cursor:
+    conn = get_connection()
 
-            # Aggregate reconciliation
-            cursor.execute("""
-                SELECT check_code, check_name, difference
-                FROM dq.reconciliation_report
-                WHERE status = 'FAIL'
-            """)
+    print("=" * 50)
+    print("BANKING DWH - ELT PIPELINE")
+    print("=" * 50)
+    print(f"Run ID: {run_id}")
 
-            reconciliation_errors = cursor.fetchall()
+    try:
+        with conn:
+            with conn.cursor() as cursor:
 
-            if reconciliation_errors:
-                raise ValueError(
-                    f"Reconciliation failed: {reconciliation_errors}"
-                )
+                # 1. Execute ELT scripts
+                for script in SCRIPTS:
+                    print(f"Running: {script}")
 
-            # Row-level reconciliation
-            cursor.execute("""
-                SELECT
-                    (SELECT COUNT(*)
-                     FROM dq.staging_dwh_mismatches),
-                    (SELECT COUNT(*)
-                     FROM dq.source_staging_mismatches)
-            """)
+                    sql = (SQL_DIR / script).read_text(
+                        encoding="utf-8"
+                    )
 
-            staging_errors, source_errors = cursor.fetchone()
+                    if script in DQ_SCRIPTS:
+                        cursor.execute(sql, (run_id,))
+                    else:
+                        cursor.execute(sql)
 
-            if staging_errors or source_errors:
-                raise ValueError(
-                    f"Row-level mismatches: "
-                    f"Staging-DWH={staging_errors}, "
-                    f"Source-Staging={source_errors}"
-                )
+                # 2. Validate critical DWH quality rules
+                cursor.execute("""
+                    SELECT rule_code, failed_records
+                    FROM dq.check_results
+                    WHERE run_id = %s
+                      AND table_name LIKE 'dwh.%%'
+                      AND rule_code <> 'DQ001'
+                      AND status = 'FAIL'
+                """, (run_id,))
 
-            for script in SCRIPTS:
-                print(f"Running: {script}")
+                critical_errors = cursor.fetchall()
 
-                sql = (SQL_DIR / script).read_text(
-                    encoding="utf-8"
-                )
+                if critical_errors:
+                    raise ValueError(
+                        f"Critical DQ errors: {critical_errors}"
+                    )
 
-                if script in DQ_SCRIPTS:
-                    cursor.execute(sql, (run_id,))
-                else:
-                    cursor.execute(sql)
+                # 3. Validate fact table count
+                cursor.execute("""
+                    SELECT COUNT(*)
+                    FROM dwh.fact_transactions
+                """)
 
-            # Check critical DWH violations
-            cursor.execute("""
-                SELECT rule_code, failed_records
-                FROM dq.check_results
-                WHERE run_id = %s
-                  AND table_name LIKE 'dwh.%%'
-                  AND rule_code <> 'DQ001'
-                  AND status = 'FAIL'
-            """, (run_id,))
+                fact_count = cursor.fetchone()[0]
 
-            critical_errors = cursor.fetchall()
+                if fact_count != EXPECTED_FACT_COUNT:
+                    raise ValueError(
+                        f"Unexpected fact count: {fact_count}. "
+                        f"Expected: {EXPECTED_FACT_COUNT}"
+                    )
 
-            if critical_errors:
-                raise ValueError(
-                    f"Critical DQ errors: {critical_errors}"
-                )
+                # 4. Aggregate reconciliation
+                cursor.execute("""
+                    SELECT check_code, check_name, difference
+                    FROM dq.reconciliation_report
+                    WHERE status = 'FAIL'
+                """)
 
-            # Check fact count
-            cursor.execute("""
-                SELECT COUNT(*)
-                FROM dwh.fact_transactions
-            """)
+                reconciliation_errors = cursor.fetchall()
 
-            fact_count = cursor.fetchone()[0]
+                if reconciliation_errors:
+                    raise ValueError(
+                        f"Reconciliation failed: "
+                        f"{reconciliation_errors}"
+                    )
 
-            if fact_count != 99820:
-                raise ValueError(
-                    f"Unexpected fact count: {fact_count}"
-                )
+                # 5. Row-level reconciliation
+                cursor.execute("""
+                    SELECT
+                        (SELECT COUNT(*)
+                         FROM dq.staging_dwh_mismatches),
 
-    print("ELT pipeline completed successfully!")
-    print("Critical DQ checks: PASSED")
-    print(f"Transactions loaded: {fact_count}")
+                        (SELECT COUNT(*)
+                         FROM dq.source_staging_mismatches)
+                """)
 
-except Exception as error:
-    print(f"Pipeline failed: {error}")
-    raise
+                staging_errors, source_errors = cursor.fetchone()
 
-finally:
-    conn.close()
+                if staging_errors or source_errors:
+                    raise ValueError(
+                        f"Row-level mismatches: "
+                        f"Staging-DWH={staging_errors}, "
+                        f"Source-Staging={source_errors}"
+                    )
 
-print(f"Execution time: {datetime.now() - start_time}")
-print("Reconciliation checks: PASSED")
-print("Row-level mismatches: 0")
+        # Transaction committed successfully
+        print("=" * 50)
+        print("ELT pipeline completed successfully!")
+        print("Critical DQ checks: PASSED")
+        print(f"Transactions loaded: {fact_count}")
+        print("Reconciliation checks: PASSED")
+        print("Row-level mismatches: 0")
+
+    except Exception as error:
+        print("=" * 50)
+        print(f"Pipeline failed: {error}")
+        print("Transaction rolled back.")
+        raise
+
+    finally:
+        conn.close()
+        print(f"Execution time: {datetime.now() - start_time}")
+        print("=" * 50)
+
+
+if __name__ == "__main__":
+    main()
